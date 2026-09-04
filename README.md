@@ -1,132 +1,170 @@
 # Agent Information Geometry
 
-Riemannian geometry of agent memory distributions — using Fisher information as the metric tensor to measure information-theoretic distances between agent states.
+Numerically careful information-geometric tools for Gaussian models of agent-memory embeddings.
 
-## The Problem
+## Scope: one exact manifold
 
-Standard distance metrics (cosine similarity, Euclidean distance) treat memory embeddings as points in flat space. But agent memory is a **statistical manifold** — a curved space where:
+The Riemannian API uses the Gaussian **location family**
 
-- Distance should reflect **information-theoretic distinguishability** (how hard is it to tell two memory states apart?)
-- Updates should follow **geodesics** (the shortest path on the curved manifold, not a straight line in embedding space)
-- Memory correlations create **curvature** (independent memories = flat, correlated = curved)
-
-This repo applies Amari's information geometry framework to agent memory.
-
-## The Math
-
-A Gaussian distribution N(μ, Σ) over memory embeddings defines a point on the statistical manifold. The **Fisher information matrix** serves as the Riemannian metric tensor:
-
-```
-g_ij = E[∂log p/∂θ_i · ∂log p/∂θ_j]
+```text
+M_Sigma = {N(mu, Sigma) : mu in R^d}
 ```
 
-For Gaussians: `g = Σ⁻¹` (the inverse covariance).
+where `Sigma` is fixed while the mean varies. In mean coordinates,
 
-From this metric, we get:
-- **KL divergence**: Natural (asymmetric) distance between distributions
-- **Jeffreys divergence**: Symmetric KL = true metric on the manifold
-- **Geodesics**: Optimal memory update trajectories
-- **Curvature tensor**: Detects memory correlations
-- **Natural gradient**: Geometry-aware optimization (converges faster than SGD)
+```text
+g_mu = Sigma^-1
+```
+
+This metric is constant. Therefore:
+
+- the location family is flat;
+- its Riemann curvature tensor and scalar curvature are exactly zero;
+- its Fisher--Rao distance is the Mahalanobis distance when both endpoints use the same covariance;
+- covariance correlations do not create curvature in this restricted manifold.
+
+This project does **not** claim to implement the complete Fisher metric or Levi-Civita curvature of the full mean-plus-covariance Gaussian family.
+
+## Other operations
+
+The project also provides operations involving two arbitrary nonsingular Gaussians:
+
+- `kl_divergence`: asymmetric KL divergence;
+- `symmetric_kl`: averaged Jeffreys divergence, which is symmetric but not a metric because it can fail the triangle inequality;
+- `exponential_geodesic`: an exponential-connection path obtained by interpolating Gaussian natural parameters.
+
+An exponential-connection path is not generally the shortest Fisher--Rao path. Its `length` is explicitly an approximation obtained by applying a midpoint rule to the full Gaussian Fisher line element:
+
+```text
+ds^2 = dmu^T Sigma^-1 dmu
+     + 1/2 tr(Sigma^-1 dSigma Sigma^-1 dSigma)
+```
+
+The sampled path retains both mean and covariance at every state.
 
 ## Install
 
+From a source checkout:
+
 ```bash
-pip install numpy scipy
+python -m pip install .
 ```
 
-No other dependencies. Pure numerical computation.
+Development installation:
+
+```bash
+python -m pip install -e '.[test]'
+```
+
+Runtime dependencies are NumPy and SciPy.
 
 ## Usage
 
-### Full analysis
+### Fit and analyze a Gaussian location family
 
 ```python
-from agent_information_geometry import AgentInformationGeometry
 import numpy as np
 
+from agent_information_geometry import AgentInformationGeometry
+
+rng = np.random.default_rng(42)
+embeddings = rng.standard_normal((100, 5))
+
 analyzer = AgentInformationGeometry()
-
-# Your agent's memory embeddings (n_memories × d_dimensions)
-embeddings = np.random.randn(100, 5)
-
 result = analyzer.analyze(embeddings)
-print(f"Fisher determinant: {result['fisher'].determinant}")
-print(f"Scalar curvature:   {result['curvature'].scalar_curvature}")
-print(f"Is flat (independent)? {result['is_flat']}")
-print(f"Manifold volume:    {result['volume']}")
+
+print(result["manifold"])
+print(result["fisher"].matrix)
+print(result["curvature"].scalar_curvature)  # exactly 0.0
 ```
 
-### Compare two memory states
+`fit_gaussian` requires at least `dimension + 1` finite samples. This prevents regularization from hiding an underdetermined sample covariance.
+
+### Compare Gaussian states with divergences
 
 ```python
-mu1 = np.array([2, 0, 0, 0, 0])
+mu1 = np.zeros(5)
 sigma1 = np.eye(5)
-mu2 = np.array([-2, 0, 0, 0, 0])
-sigma2 = np.eye(5)
+mu2 = np.ones(5)
+sigma2 = 2.0 * np.eye(5)
 
-# Asymmetric KL divergence
 kl = analyzer.kl_divergence(mu1, sigma1, mu2, sigma2)
-
-# Symmetric (Jeffreys) distance
-j = analyzer.symmetric_kl(mu1, sigma1, mu2, sigma2)
+jeffreys = analyzer.symmetric_kl(mu1, sigma1, mu2, sigma2)
 ```
 
-### Compute geodesic (optimal update path)
+Neither return value is presented as a metric distance.
+
+### Sample an exponential-connection path
 
 ```python
-path = analyzer.geodesic(mu1, sigma1, mu2, sigma2, n_steps=10)
-print(f"Information distance: {path.length}")
-print(f"Intermediate states:  {len(path.points)}")
+path = analyzer.exponential_geodesic(
+    mu1, sigma1, mu2, sigma2, n_steps=10
+)
+
+print(path.connection)              # exponential
+print(path.length_method)           # discrete_midpoint_fisher
+print(path.length_is_approximate)   # True
+print(path.states[0].mean)
+print(path.states[0].covariance)
 ```
 
-### Natural gradient descent
+`geodesic(...)` remains as a deprecated compatibility alias and emits a `DeprecationWarning` because its old name overstates the result.
+
+### Mean-coordinate natural gradient
 
 ```python
-# Euclidean gradient of some loss w.r.t. mean
 gradient = np.array([1.0, 0.0, 0.0, 0.0, 0.0])
-
-# Natural gradient accounts for manifold curvature
-mu_new, sigma_new = analyzer.natural_gradient(
+mu_new, unchanged_sigma = analyzer.natural_gradient(
     mu1, sigma1, gradient, learning_rate=0.01
 )
 ```
 
-### CLI demo
+This performs `mu_new = mu - learning_rate * Sigma @ gradient` on the fixed-covariance location family. Convergence depends on the objective and step-size policy; no universal speed advantage over ordinary gradient descent is claimed.
+
+### Local demo
 
 ```bash
 python agent_information_geometry.py --demo
 ```
 
+A separate runnable example is available at `examples/basic_usage.py`.
+
 ## API
 
-### `AgentInformationGeometry(epsilon=1e-8)`
+| Method | Returns | Contract |
+|---|---|---|
+| `fit_gaussian(embeddings)` | `(mu, sigma)` | Regularized Gaussian fit after rank and finiteness checks |
+| `fisher_information(mu, sigma)` | `FisherMetric` | Exact mean block for fixed covariance |
+| `kl_divergence(mu1, sigma1, mu2, sigma2)` | `float` | Asymmetric Gaussian KL divergence |
+| `symmetric_kl(mu1, sigma1, mu2, sigma2)` | `float` | Averaged Jeffreys divergence; not a metric |
+| `exponential_geodesic(...)` | `GeodesicPath` | Sampled e-geodesic plus approximate Fisher length |
+| `curvature(mu, sigma)` | `CurvatureTensor` | Exact zero curvature of the location family |
+| `natural_gradient(...)` | `(mu_new, sigma)` | Mean update at fixed covariance |
+| `analyze(embeddings)` | `dict` | Fit plus location-family geometry |
 
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `fit_gaussian(embeddings)` | `(mu, sigma)` | Fit Gaussian to memory embeddings |
-| `fisher_information(mu, sigma)` | `FisherMetric` | Compute Fisher metric tensor |
-| `kl_divergence(mu1, σ1, mu2, σ2)` | `float` | Asymmetric KL divergence |
-| `symmetric_kl(mu1, σ1, mu2, σ2)` | `float` | Jeffreys divergence (symmetric) |
-| `geodesic(mu1, σ1, mu2, σ2, n_steps)` | `GeodesicPath` | Shortest information path |
-| `curvature(mu, sigma)` | `CurvatureTensor` | Riemann curvature at a point |
-| `natural_gradient(mu, σ, grad, lr)` | `(mu_new, σ_new)` | Geometry-aware update step |
-| `analyze(embeddings)` | `dict` | Full analysis pipeline |
+## Numerical guarantees and limits
 
-## Why This Matters for Agents
-
-1. **Memory compression**: Curvature tells you which memories are correlated → compress together
-2. **State comparison**: KL divergence measures how different two agent states truly are
-3. **Learning paths**: Geodesics show the optimal trajectory for memory updates
-4. **Better optimization**: Natural gradient converges faster than Euclidean gradient
-5. **Anomaly detection**: High-curvature regions = unusual memory configurations
+- Means, embeddings, gradients, and covariance matrices must be finite.
+- Covariance matrices must be square, dimension-compatible, symmetric, and positive definite.
+- Covariances are validated by Cholesky factorization; linear solves use symmetric-system drivers, and explicit matrix inversion is avoided in core computations.
+- KL roundoff is clamped only within a scale-aware floating-point tolerance. A materially negative result raises an error.
+- Fisher determinants, volume elements, divergences, path segments, and updates that cannot be represented as finite floats fail closed with `OverflowError`.
+- The e-geodesic length is discretization-dependent. Increase `n_steps` to study convergence; do not report it as an exact Fisher--Rao distance.
 
 ## Tests
 
 ```bash
-pip install pytest
-python -m pytest tests/ -v
+python -m pytest -q
 ```
+
+The suite includes malformed inputs, non-SPD covariance matrices, a direct Jeffreys triangle-inequality counterexample, exact flatness tests, natural-parameter interpolation checks, and packaging smoke tests run during local release verification.
+
+## Project policy
+
+- Security reporting: `SECURITY.md`
+- Contributions: `CONTRIBUTING.md`
+- Changes: `CHANGELOG.md`
+- Citation metadata: `CITATION.cff`
 
 ## License
 
@@ -153,4 +191,3 @@ Part of a 12-repo series applying advanced mathematics to agent systems:
 - [agent-information-geometry](https://github.com/Kubo-cmd/agent-information-geometry) - Fisher information
 - [agent-wasserstein-geometry](https://github.com/Kubo-cmd/agent-wasserstein-geometry) - Optimal transport
 - [agent-memory-topology](https://github.com/Kubo-cmd/agent-memory-topology) - Persistent homology
-
