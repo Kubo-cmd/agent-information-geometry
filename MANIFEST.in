@@ -1,0 +1,11 @@
+include README.md
+include LICENSE
+include SECURITY.md
+include CONTRIBUTING.md
+include CHANGELOG.md
+include CITATION.cff
+include pyproject.toml
+include setup.cfg
+recursive-include tests *.py
+recursive-include examples *.py
+recursive-include .github *.yml
