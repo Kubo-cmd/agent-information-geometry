@@ -3,7 +3,7 @@ message: "If you use this software, cite it using this metadata."
 title: "Agent Information Geometry"
 type: software
 authors:
-  - name: "Kubo100x"
+  - name: "kubo"
 version: 0.2.0
 repository-code: "https://github.com/Kubo-cmd/agent-information-geometry"
 license: MIT
